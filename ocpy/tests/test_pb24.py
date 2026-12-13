@@ -170,3 +170,61 @@ def test_same_realisation_in_both_resolutions():
         assert h[name].values.tobytes() == o[name].values.tobytes()
     np.testing.assert_array_equal(
         h['aph'].sel({'lambda': o['lambda'].values}).values, o['aph'].values)
+
+
+# --------------------------------------------------------------------
+# load_iops (IOP-only reader)
+# --------------------------------------------------------------------
+def test_iop_and_non_iop_vars_are_disjoint():
+    """The kept and skipped names do not overlap and have no repeats."""
+    assert len(set(pb24.IOP_VARS)) == len(pb24.IOP_VARS) == 13
+    assert len(set(pb24.NON_IOP_VARS)) == len(pb24.NON_IOP_VARS)
+    assert not set(pb24.IOP_VARS) & set(pb24.NON_IOP_VARS)
+
+
+@pytest.mark.parametrize('res', [pytest.param('hyp', marks=needs_hyp),
+                                 pytest.param('olci', marks=needs_olci)])
+def test_kept_plus_skipped_is_the_whole_file(res):
+    """IOP_VARS + NON_IOP_VARS is exactly a v5 file's data variables."""
+    with xarray.open_dataset(pb24.file_path(1, res)) as raw:
+        assert set(raw.data_vars) == (set(pb24.IOP_VARS)
+                                      | set(pb24.NON_IOP_VARS))
+
+
+@pytest.mark.parametrize('res', [pytest.param('hyp', marks=needs_hyp),
+                                 pytest.param('olci', marks=needs_olci)])
+def test_load_iops_returns_exactly_the_iops(res):
+    ds = pb24.load_iops(1, res)
+    assert set(ds.data_vars) == set(pb24.IOP_VARS)
+    for name in ('C', 'N', 'Y'):
+        assert ds[name].dims == ('scalar',), name
+    for name in pb24.IOP_VARS[3:]:
+        assert ds[name].dims == ('lambda',), name
+    # The grids are kept, so check_grids still applies.
+    pb24.check_grids(ds, res)
+
+
+@pytest.mark.parametrize('res,idx', [
+    pytest.param('hyp', i, marks=needs_hyp, id=f'hyp-{i}')
+    for i in (1, 1717, 2500, 5000)] + [
+    pytest.param('olci', i, marks=needs_olci, id=f'olci-{i}')
+    for i in (1, 4321)])
+def test_load_iops_matches_load_ds_bit_for_bit(res, idx):
+    """Every variable load_iops returns equals load_ds's, word for word."""
+    iops = pb24.load_iops(idx, res)
+    full = pb24.load_ds(idx, res)
+    for name in pb24.IOP_VARS:
+        assert iops[name].dims == full[name].dims, name
+        assert iops[name].dtype == full[name].dtype == np.float32, name
+        assert iops[name].values.tobytes() == full[name].values.tobytes(), \
+            (idx, name)
+
+
+@needs_hyp
+def test_load_iops_refuses_an_unexpected_layout(monkeypatch):
+    """A file with variables beyond IOP_VARS after the drop is refused."""
+    # Drop one name fewer than the module does, so 'R' survives the read.
+    monkeypatch.setattr(pb24, 'NON_IOP_VARS',
+                        tuple(v for v in pb24.NON_IOP_VARS if v != 'R'))
+    with pytest.raises(ValueError, match='expected data variables'):
+        pb24.load_iops(1)
